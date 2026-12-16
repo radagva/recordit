@@ -1,0 +1,10 @@
+[package]
+name = "recordit-encode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[build-dependencies]
+cc.workspace = true

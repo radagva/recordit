@@ -1,0 +1,18 @@
+[package]
+name = "recordit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "recordit"
+path = "src/main.rs"
+
+[dependencies]
+recordit-core = { path = "../recordit-core" }
+recordit-capture = { path = "../recordit-capture" }
+recordit-compositor = { path = "../recordit-compositor" }
+recordit-encode = { path = "../recordit-encode" }
+recordit-phone = { path = "../recordit-phone" }
+rune.workspace = true
+rune-kit.workspace = true

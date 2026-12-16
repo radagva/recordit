@@ -1,0 +1,16 @@
+[package]
+name = "recordit-phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+recordit-core = { path = "../recordit-core" }
+recordit-capture = { path = "../recordit-capture" }
+qrcode.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+zune-jpeg.workspace = true

@@ -1,0 +1,6 @@
+/target
+Cargo.lock.bak
+.DS_Store
+*.mp4
+*.mov
+.env

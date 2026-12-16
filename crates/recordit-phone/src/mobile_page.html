@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Recordit Phone Camera</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; background: #0a0c10; color: #f4f6fa;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden; -webkit-user-select: none; user-select: none;
+  }
+  #stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  video { width: 100%; height: 100%; object-fit: cover; background: #0a0c10; }
+  .hud-top {
+    position: absolute; top: max(14px, env(safe-area-inset-top)); left: 14px; right: 14px;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; z-index: 10;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 999px;
+    background: rgba(15, 18, 26, 0.82); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.14); font-size: 13px; font-weight: 600;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; }
+  .dot.live { background: #22c55e; }
+  .dot.err { background: #ef4444; }
+  .hud-bottom {
+    position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 14px; right: 14px;
+    display: flex; justify-content: center; align-items: center; gap: 10px; z-index: 10;
+  }
+  button {
+    appearance: none; border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(18, 22, 32, 0.86); color: #f8fafc;
+    padding: 12px 16px; border-radius: 999px; font-size: 14px; font-weight: 600;
+    cursor: pointer; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  }
+  button.primary { background: #6366f1; border-color: #818cf8; }
+  button.muted { background: rgba(239, 68, 68, 0.35); border-color: rgba(239, 68, 68, 0.7); }
+  #start-overlay {
+    position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px; padding: 28px; text-align: center;
+    background: radial-gradient(circle at top, #1b2238 0%, #0a0c10 75%);
+  }
+  #start-overlay h1 { font-size: 24px; font-weight: 700; }
+  #start-overlay p { font-size: 14px; color: #9aa4b8; max-width: 300px; line-height: 1.45; }
+  #start-btn { padding: 15px 28px; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="preview" autoplay playsinline muted></video>
+  <div class="hud-top">
+    <div class="pill"><span id="dot" class="dot"></span><span id="status">Ready</span></div>
+    <div class="pill" id="orient-pill">--</div>
+  </div>
+  <div class="hud-bottom">
+    <button id="flip-btn">Flip Cam</button>
+    <button id="mic-btn">Mic: On</button>
+    <button id="hd-btn">720p</button>
+  </div>
+  <div id="start-overlay">
+    <h1>Recordit Phone Cam</h1>
+    <p>Stream your phone's camera &amp; mic wirelessly to Recordit on your Mac, automatically following portrait or landscape orientation.</p>
+    <button id="start-btn" class="primary">Start Camera Stream</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const video = document.getElementById('preview');
+  const statusEl = document.getElementById('status');
+  const dotEl = document.getElementById('dot');
+  const orientEl = document.getElementById('orient-pill');
+  const startOverlay = document.getElementById('start-overlay');
+  const startBtn = document.getElementById('start-btn');
+  const flipBtn = document.getElementById('flip-btn');
+  const micBtn = document.getElementById('mic-btn');
+  const hdBtn = document.getElementById('hd-btn');
+
+  let facingMode = 'user';
+  let micEnabled = true;
+  let highRes = false;
+  let stream = null;
+  let ws = null;
+  let audioCtx = null;
+  let audioProc = null;
+  let sendingFrame = false;
+  let frameTimer = null;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    dotEl.className = 'dot' + (kind ? ' ' + kind : '');
+  }
+
+  function detectDevice() {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone';
+    if (/Android/i.test(ua)) return 'Android';
+    return 'Phone';
+  }
+
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      setStatus('Live to Mac', 'live');
+      sendMeta();
+    };
+    ws.onclose = () => {
+      setStatus('Reconnecting…', '');
+      setTimeout(connectWs, 1200);
+    };
+    ws.onerror = () => setStatus('Connection error', 'err');
+  }
+
+  function sendMeta() {
+    if (!ws || ws.readyState !== 1) return;
+    const vw = video.videoWidth || 720;
+    const vh = video.videoHeight || 1280;
+    const payload = JSON.stringify({
+      device: detectDevice(),
+      width: vw,
+      height: vh,
+      portrait: vh > vw,
+      facing: facingMode
+    });
+    const enc = new TextEncoder().encode(payload);
+    const pkt = new Uint8Array(1 + enc.length);
+    pkt[0] = 0x03;
+    pkt.set(enc, 1);
+    ws.send(pkt.buffer);
+    orientEl.textContent = (vh > vw ? 'Portrait ' : 'Landscape ') + `${vw}×${vh}`;
+  }
+
+  async function startCamera() {
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+    }
+    if (audioCtx) {
+      try { await audioCtx.close(); } catch (_) {}
+      audioCtx = null;
+    }
+
+    const longEdge = highRes ? 1280 : 960;
+    const constraints = {
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: longEdge },
+        height: { ideal: Math.round(longEdge * 9 / 16) },
+        frameRate: { ideal: 30, max: 30 }
+      },
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    };
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (e) {
+      // Fallback if mic permission was denied or unavailable.
+      stream = await navigator.mediaDevices.getUserMedia({ video: constraints.video, audio: false });
+    }
+
+    video.srcObject = stream;
+    await video.play();
+    video.style.transform = facingMode === 'user' ? 'scaleX(-1)' : 'none';
+
+    setupAudioStream(stream);
+    sendMeta();
+  }
+
+  function setupAudioStream(mediaStream) {
+    const audioTracks = mediaStream.getAudioTracks();
+    if (!audioTracks.length) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC({ sampleRate: 48000 });
+    const src = audioCtx.createMediaStreamSource(mediaStream);
+    audioProc = audioCtx.createScriptProcessor(2048, 1, 1);
+    audioProc.onaudioprocess = (ev) => {
+      if (!micEnabled || !ws || ws.readyState !== 1) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const rate = audioCtx.sampleRate || 48000;
+      const outLen = rate === 48000 ? input.length : Math.max(1, Math.round(input.length * 48000 / rate));
+      const buf = new ArrayBuffer(1 + outLen * 2);
+      const view = new DataView(buf);
+      view.setUint8(0, 0x02);
+      for (let i = 0; i < outLen; i++) {
+        const idx = rate === 48000 ? i : Math.min(input.length - 1, Math.floor(i * rate / 48000));
+        const s = Math.max(-1, Math.min(1, input[idx]));
+        view.setInt16(1 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+      }
+      ws.send(buf);
+    };
+    src.connect(audioProc);
+    // Keep audio graph running silently without speaker echo.
+    const zeroGain = audioCtx.createGain();
+    zeroGain.gain.value = 0;
+    audioProc.connect(zeroGain);
+    zeroGain.connect(audioCtx.destination);
+  }
+
+  let lastW = 0, lastH = 0;
+  function pumpFrame() {
+    if (!ws || ws.readyState !== 1 || sendingFrame || video.readyState < 2) return;
+    if (ws.bufferedAmount > 256 * 1024) return; // Backpressure guard
+
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) return;
+    if (vw !== lastW || vh !== lastH) {
+      lastW = vw; lastH = vh;
+      sendMeta();
+    }
+
+    const maxEdge = highRes ? 1080 : 768;
+    const scale = Math.min(1, maxEdge / Math.max(vw, vh));
+    const cw = Math.max(2, (Math.round(vw * scale) & ~1));
+    const ch = Math.max(2, (Math.round(vh * scale) & ~1));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+
+    ctx.drawImage(video, 0, 0, cw, ch);
+    sendingFrame = true;
+    canvas.toBlob((blob) => {
+      sendingFrame = false;
+      if (!blob || !ws || ws.readyState !== 1) return;
+      blob.arrayBuffer().then((ab) => {
+        if (!ws || ws.readyState !== 1) return;
+        const pkt = new Uint8Array(1 + ab.byteLength);
+        pkt[0] = 0x01;
+        pkt.set(new Uint8Array(ab), 1);
+        ws.send(pkt.buffer);
+      });
+    }, 'image/jpeg', highRes ? 0.82 : 0.76);
+  }
+
+  startBtn.onclick = async () => {
+    startOverlay.style.display = 'none';
+    setStatus('Starting camera…', '');
+    try {
+      await startCamera();
+      connectWs();
+      if (frameTimer) clearInterval(frameTimer);
+      frameTimer = setInterval(pumpFrame, 36); // ~28 fps smooth Wi-Fi stream
+    } catch (e) {
+      setStatus('Camera blocked: ' + e.message, 'err');
+      startOverlay.style.display = 'flex';
+    }
+  };
+
+  flipBtn.onclick = async () => {
+    facingMode = facingMode === 'user' ? 'environment' : 'user';
+    await startCamera();
+  };
+
+  micBtn.onclick = () => {
+    micEnabled = !micEnabled;
+    micBtn.textContent = micEnabled ? 'Mic: On' : 'Mic: Muted';
+    micBtn.className = micEnabled ? '' : 'muted';
+  };
+
+  hdBtn.onclick = async () => {
+    highRes = !highRes;
+    hdBtn.textContent = highRes ? '1080p' : '720p';
+    await startCamera();
+  };
+
+  window.addEventListener('orientationchange', () => setTimeout(sendMeta, 250));
+})();
+</script>
+</body>
+</html>

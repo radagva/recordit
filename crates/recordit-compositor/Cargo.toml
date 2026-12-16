@@ -1,0 +1,12 @@
+[package]
+name = "recordit-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+recordit-core = { path = "../recordit-core" }
+recordit-capture = { path = "../recordit-capture" }
+
+[build-dependencies]
+cc.workspace = true
